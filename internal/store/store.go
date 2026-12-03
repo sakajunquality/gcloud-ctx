@@ -4,6 +4,7 @@
 package store
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -159,6 +160,37 @@ func (s *Store) SaveADC(name string, data []byte) error {
 		return err
 	}
 	return adc.Install(path, data)
+}
+
+// MatchesAnyADC reports whether data is byte-identical to any stored ADC
+// snapshot (any well-named <name>.json in the store, whether or not its
+// configuration still exists). An absent store directory simply matches
+// nothing.
+func (s *Store) MatchesAnyADC(data []byte) (bool, error) {
+	entries, err := os.ReadDir(s.adcDir())
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name, ok := strings.CutSuffix(e.Name(), adcFileSuffix)
+		if !ok || gcloud.ValidateName(name) != nil {
+			continue // temp files from an in-flight install, strays
+		}
+		snap, err := os.ReadFile(filepath.Join(s.adcDir(), e.Name()))
+		if err != nil {
+			return false, err
+		}
+		if bytes.Equal(snap, data) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // DeleteADC removes name's stored ADC snapshot, if any.

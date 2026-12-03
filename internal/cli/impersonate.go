@@ -111,7 +111,7 @@ func (a *app) resolveImpersonateContext(context string) (string, error) {
 		return "", err
 	}
 	if !exists {
-		return "", fmt.Errorf("configuration %q does not exist", name)
+		return "", &gcloud.NotExistError{Name: name}
 	}
 	return name, nil
 }
@@ -142,7 +142,7 @@ func (a *app) resolveBaseCredential(name string) (*adc.Credential, error) {
 		if err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(a.errw, "using current live ADC (account %s) as base credentials for context %q\n", a.currentAccountHint(), name)
+		fmt.Fprintf(a.errw, "using current live ADC (account %s) as base credentials for context %q\n", sanitize(a.currentAccountHint()), name)
 	}
 
 	cred, err := adc.Parse(data)
@@ -182,6 +182,26 @@ func (a *app) installIfActive(name string, data []byte) error {
 	return adc.Install(a.liveADCPath(), data)
 }
 
+// guardImpersonate applies GCLOUD_CTX_NO_GLOBAL_SWITCH to impersonate and
+// impersonate --clear: they rewrite the live ADC only when name is the raw
+// active_config value (installIfActive / clearLiveImpersonation), so that
+// is exactly when they're refused. A context that is merely effectively
+// active via CLOUDSDK_ACTIVE_CONFIG_NAME (e.g. after "gcloud-ctx env") is
+// still allowed: only its own INI file and snapshot change.
+func (a *app) guardImpersonate(name string) error {
+	if !globalSwitchBlocked() {
+		return nil
+	}
+	raw, err := a.gs.ActiveName()
+	if err != nil {
+		return err
+	}
+	if raw != name {
+		return nil
+	}
+	return guardImpersonateActive(name)
+}
+
 func (a *app) impersonateSet(context, sa string, delegates []string, quotaProject string) error {
 	name, err := a.resolveImpersonateContext(context)
 	if err != nil {
@@ -194,6 +214,9 @@ func (a *app) impersonateSet(context, sa string, delegates []string, quotaProjec
 		if err := validateServiceAccount(d); err != nil {
 			return fmt.Errorf("invalid delegate: %w", err)
 		}
+	}
+	if err := a.guardImpersonate(name); err != nil {
+		return err
 	}
 
 	base, err := a.resolveBaseCredential(name)
@@ -237,6 +260,9 @@ func (a *app) impersonateSet(context, sa string, delegates []string, quotaProjec
 func (a *app) impersonateClear(context string) error {
 	name, err := a.resolveImpersonateContext(context)
 	if err != nil {
+		return err
+	}
+	if err := a.guardImpersonate(name); err != nil {
 		return err
 	}
 

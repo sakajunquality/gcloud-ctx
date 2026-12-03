@@ -75,15 +75,21 @@ func dash(s string) string {
 	return s
 }
 
-// sanitize strips C0 control characters (0x00-0x1F) from s before display.
-// Property values are validated against these on write (see
+// sanitize strips control characters — C0 (0x00-0x1F), DEL (0x7F), and C1
+// (0x80-0x9F), per gcloud.IsControlRune — from s before display. Property
+// values are validated against these on write (see
 // internal/gcloud.validatePropertyValue), but a file predating that
-// validation, or edited by another tool, could still contain one; stripping
-// them here keeps a corrupt value from mangling terminal output or a table's
-// layout in list/show.
+// validation, or edited by another tool, could still contain one; and
+// strings read from ADC JSON (credential type, impersonation target,
+// account) are never validated at all. Stripping them here keeps a corrupt
+// or hostile value from injecting terminal escape sequences or mangling a
+// table's layout in list/show. Every file-derived string that reaches the
+// terminal goes through sanitize (strings embedded with %q are already
+// escaped by strconv.Quote). strings.Map also replaces invalid UTF-8 with
+// U+FFFD, so a raw 0x9B byte can't slip through as an 8-bit CSI either.
 func sanitize(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 {
+		if gcloud.IsControlRune(r) {
 			return -1
 		}
 		return r

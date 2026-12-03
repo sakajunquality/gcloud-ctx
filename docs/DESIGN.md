@@ -35,12 +35,13 @@ gcloud-ctx <NAME>                   Switch to context NAME
 gcloud-ctx -                        Switch to the previous context
 gcloud-ctx -c, --current            Print current context name
 gcloud-ctx -l, --long               List as a table: NAME, ACTIVE, ACCOUNT, PROJECT, IMPERSONATION, ADC
+gcloud-ctx [-l] -o, --output json   List as a JSON array (same objects with or without -l)
 gcloud-ctx <NEW>=<OLD>              Rename OLD to NEW ('.' = current)
 gcloud-ctx -d, --delete <NAME>...   Delete context(s) (refuses the active one, like gcloud)
 gcloud-ctx -u, --unset              Activate gcloud's virtual NONE configuration
 
 gcloud-ctx create <NAME> [--project P] [--account A] [--impersonate SA] [--no-activate]
-gcloud-ctx show [NAME]              Show context details incl. impersonation and ADC status
+gcloud-ctx show [NAME] [-o json]    Show context details incl. impersonation and ADC status
 gcloud-ctx impersonate <SA> [--delegates d1,d2] [--quota-project P] [--context NAME]
 gcloud-ctx impersonate --clear [--context NAME]
 gcloud-ctx adc save [NAME]          Snapshot the live ADC file into the store for NAME (default: current)
@@ -59,6 +60,37 @@ No global file is written; when the context has no snapshot the ADC variable is
 explicitly unset (never left stale) with a stderr hint; output is eval-safe
 POSIX (single-quoted, `'\''`-escaped).
 
+### `GCLOUD_CTX_NO_GLOBAL_SWITCH`
+
+Until this guard existed, the only thing stopping an agent from switching the
+whole machine's identity (every other shell and agent reads the same
+`active_config` and live ADC file) was prose in `skills/gcloud-ctx/SKILL.md`.
+When `GCLOUD_CTX_NO_GLOBAL_SWITCH` is set to any non-empty value, gcloud-ctx
+refuses every operation that changes that machine-global identity, and points at
+`env` as the per-shell alternative:
+
+| Operation | Under the guard |
+| --- | --- |
+| `<NAME>`, `-`, `-u` (switch) | refused |
+| `create NAME` (activates by default) | refused — before the config file is written |
+| `impersonate SA` / `impersonate --clear` on the **raw-active** context (the only case in which they rewrite the live ADC) | refused |
+| `impersonate` / `--clear` on any other context, including one that is only effectively active via `CLOUDSDK_ACTIVE_CONFIG_NAME` | allowed (touches only that context's INI and snapshot) |
+| `create --no-activate`, rename (`NEW=OLD`, even of the active context — same identity, new name), `-d` of a non-active context, `adc save`, `show`, list, `-c`, `env` | allowed |
+| `refresh` | not covered by this guard: it re-authenticates rather than switches, and already refuses to run without an interactive terminal (below) |
+
+Ordering: argument validation and the target's existence check (read-only)
+come first — so a typo still exits 3 and the suggested `env` command always
+names a real context — and the guard refuses before the first write of any
+kind (`previous`, a staged ADC, `active_config`, a config INI, a snapshot).
+A refusal prints nothing but the error and exits 4. Exact messages:
+
+- switch (`<NAME>`, `-`, `-u`; `-u` names `NONE`):
+  `GCLOUD_CTX_NO_GLOBAL_SWITCH is set: refusing to switch the machine-global context to "NAME" (active_config and the live ADC are shared by every shell); use eval "$(gcloud-ctx env NAME)" to use it in this shell only`
+- `create NAME` without `--no-activate`:
+  `GCLOUD_CTX_NO_GLOBAL_SWITCH is set: refusing to create and activate "NAME" (active_config and the live ADC are shared by every shell); pass --no-activate, then use eval "$(gcloud-ctx env NAME)" to use it in this shell only`
+- `impersonate` / `impersonate --clear` on the raw-active context:
+  `GCLOUD_CTX_NO_GLOBAL_SWITCH is set: refusing to change impersonation of the active context "NAME" (it rewrites the live ADC shared by every shell); target a non-active context with --context NAME, then use eval "$(gcloud-ctx env NAME)" to use it in this shell only`
+
 `refresh` exists because ADC snapshots are file copies of refresh tokens: when
 the underlying token dies (Workspace re-auth policy, revocation, password
 change), every snapshot copied from it dies at once. `refresh [NAME]` shells
@@ -71,6 +103,15 @@ wrong when the active context impersonates). The gcloud CLI's own token store
 (`credentials.db`) is separate and shared per account; `gcloud auth login`
 remains the fix for that side.
 
+The login is interactive (browser hand-off, prompts, or a pasted code with
+`--no-launch-browser`/`--no-browser`), so `refresh` refuses to run when stdin is
+not a terminal — otherwise an agent or script running it just hangs. The check
+comes right after NAME is resolved (read-only; a missing context still exits 3)
+and before gcloud is started or any file is touched; nothing at all is printed
+except the error, and the exit code is 4:
+`refresh needs an interactive terminal (stdin is not a TTY): it runs 'gcloud auth application-default login', which waits for a browser login; ask the user to run 'gcloud-ctx refresh NAME [FLAGS]' in their own terminal`
+(NAME resolved, the forwarded login flags appended).
+
 Subcommand names (`create`, `show`, `impersonate`, `adc`, `env`, `refresh`, `completion`, and cobra's
 own auto-generated `help`) shadow context names at the root level (a config literally
 named `show` must be switched to via `gcloud-ctx show`… it can't; document this as a
@@ -80,14 +121,110 @@ known limitation — such names are unlikely given gcloud's name charset).
 
 - stdout is reserved for machine-consumable data: the list, `-c` output, `show` body.
 - All status lines, hints, warnings, errors go to **stderr**. Errors are prefixed
-  `error: `; exit code 1 on failure.
+  `error: `; the exit code says what kind of failure it was (below).
+- Every string that came from a file — INI property values, `active_config`,
+  and anything read out of ADC JSON (credential type, impersonation target,
+  account) — is passed through `sanitize` before display, which strips C0
+  controls (U+0000–U+001F), DEL (U+007F) and C1 controls (U+0080–U+009F,
+  including the single-rune CSI U+009B) and turns invalid UTF-8 into U+FFFD.
+  Strings embedded with Go's `%q` are already escaped. Property writes reject
+  the same runes, and invalid UTF-8, up front (`invalid property value ...:
+  contains control character U+XXXX` / `...: not valid UTF-8`); both checks
+  operate on runes, so legitimate non-ASCII text is untouched.
 - Colors (active context: yellow + bold) only when stdout is a TTY; suppressed by
   `NO_COLOR` (any non-empty value, per no-color.org — color only, keep bold);
   `FORCE_COLOR` re-enables.
 - Interactive picker: bare invocation + stdin/stdout both TTYs +
-  `GCLOUD_CTX_IGNORE_FZF` unset → `github.com/ktr0731/go-fuzzyfinder` picker with a
-  preview pane (account/project/impersonation). Cancel → silent exit, code 130.
-  Non-TTY or env set → plain sorted list, one name per line.
+  `GCLOUD_CTX_IGNORE_FZF` unset + no `-o json` → `github.com/ktr0731/go-fuzzyfinder`
+  picker with a preview pane (account/project/impersonation). Cancel → silent
+  exit, code 130. Non-TTY or env set → plain sorted list, one name per line.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | success |
+| 1 | any other failure (usage errors, invalid names, refusing to delete the active context, I/O errors, a multi-name `-d` in which any name failed, …) |
+| 3 | the named context/configuration does not exist (`configuration "NAME" does not exist`) — switch, `-` to a stale previous, `show`, `env`, `adc save`, `impersonate --context`, `refresh`, rename's OLD, single-name `-d` |
+| 4 | refused by a safety guard before anything was written: `GCLOUD_CTX_NO_GLOBAL_SWITCH`, or `refresh` without an interactive terminal |
+| 130 | interactive picker cancelled |
+
+Codes are derived from typed errors (`gcloud.ErrNotExist` via
+`gcloud.NotExistError`, the CLI's refusal error), never by matching message
+text. An invalid name (`Foo_Bar`) is a usage error (1), not "does not
+exist". A multi-name `-d` stays 1 whenever any name fails, since the names
+may have failed for different reasons; a single-name `-d` keeps its cause's
+code.
+
+### JSON output (`-o json`)
+
+`-o`/`--output` takes `text` (the default; output is byte-for-byte what it
+was before the flag existed) or `json`; anything else is
+`unsupported output format "X" (supported: text, json)` (exit 1). JSON is
+supported by `show` and by listing; on the root command any other form
+(`NAME`, `-`, `-c`, `-d`, `-u`, `NEW=OLD`) is refused with
+`--output json is only supported when listing ('gcloud-ctx [-l] -o json') and by 'gcloud-ctx show -o json'`
+rather than silently ignoring the flag while performing a mutation. JSON is
+2-space indented with a trailing newline, on stdout; warnings still go to
+stderr. Conventions shared by both schemas: keys are always present (stable
+schema); an unset value is `null`, never the text form's `-`; arrays are
+`[]` when empty; string values are sanitized exactly like the text form;
+credential material is never included.
+
+The list form (`gcloud-ctx -o json` and `gcloud-ctx -l -o json` are
+identical — JSON is already the "long" form, and it never launches the
+picker) is an array, `[]` when there are no contexts, of the `-l` columns:
+
+```json
+[
+  {
+    "name": "work",
+    "active": true,
+    "account": "a@example.com",
+    "project": "proj-a",
+    "impersonation_target": "sa@proj.iam.gserviceaccount.com",
+    "has_stored_adc": true,
+    "parse_error": false
+  }
+]
+```
+
+`active` is the effective (env-var aware) active context, as in `-l`.
+`parse_error: true` replaces the `<parse error>` marker; `account`, `project`
+and `impersonation_target` are then `null`.
+
+`show -o json` is one object carrying everything the text form shows, plus
+`active`:
+
+```json
+{
+  "name": "work",
+  "active": true,
+  "account": "a@example.com",
+  "project": "proj-a",
+  "region": "asia-northeast1",
+  "zone": null,
+  "impersonation_target": "sa@proj.iam.gserviceaccount.com",
+  "delegates": ["d1@proj.iam.gserviceaccount.com"],
+  "stored_adc": {
+    "state": "present",
+    "type": "impersonated_service_account",
+    "impersonation_target": "sa@proj.iam.gserviceaccount.com"
+  },
+  "live_adc": "matches_stored"
+}
+```
+
+- `stored_adc.state`: `none` | `unparseable` | `present`. `type` is the
+  snapshot's credential type when present (else `null`);
+  `impersonation_target` is the SA parsed from an impersonated snapshot's URL
+  (else `null`).
+- `live_adc`: `not_present` | `matches_stored` | `differs_from_stored` (byte
+  compare), or `null` when there is no parseable stored snapshot to compare
+  against (the text form prints no `Live ADC:` line then either).
+- `NONE`: `name` `"NONE"`, every property `null`, `delegates` `[]`,
+  `stored_adc.state` `none`, `live_adc` `null`.
+- A missing context prints nothing on stdout and exits 3.
 
 ## gcloud interop (facts verified against Cloud SDK 575 source)
 
@@ -148,12 +285,21 @@ inconsistent state:
 1. Validate name; require `configurations/config_<NAME>` to exist (except `NONE`,
    which is always a legal target and never has a stored ADC — see below — so it
    naturally skips ADC handling entirely and never prints the no-stored-ADC hint).
+   A missing configuration is `configuration "NAME" does not exist` (exit 3).
+   Then, if `GCLOUD_CTX_NO_GLOBAL_SWITCH` is set, refuse (exit 4) — everything
+   so far was read-only, so a refused switch has written nothing.
 2. Read the raw `active_config` value as OLD; if OLD ≠ NAME write OLD to `previous`.
 3. If `gcloud-ctx/adc/<NAME>.json` exists, load and parse it. If it parses as one of
    the known ADC credential types, **stage** it: write a temp file in the same
    directory as the live ADC, mode 0600, without installing it yet. A staging
    failure (disk full, permissions) surfaces here, before `active_config` has been
    touched at all, so the switch itself is refused rather than half-completed.
+   Also here, before anything is committed and read-only: note whether the
+   current live ADC file exists and is byte-identical to **no** stored snapshot
+   (any `gcloud-ctx/adc/<name>.json`, the target's included) — i.e. whether its
+   contents exist nowhere else. Best effort: if the live file or the snapshot
+   directory can't be read, it's treated as "not at risk" rather than failing
+   the switch.
 4. Activate NAME: write `active_config` = NAME (exact bytes), touch
    `config_sentinel`. If this fails, remove the staged file (if any) and return the
    error — nothing was committed.
@@ -161,7 +307,15 @@ inconsistent state:
    - A staged file → rename it into place (resolving a live-ADC symlink target the
      same way `adc.Install` does). If this rename fails, `active_config` has
      already moved: report it explicitly as `switched to "NAME" but live ADC still
-     belongs to the previous context: ...` rather than a generic error.
+     belongs to the previous context: ...` rather than a generic error. If the
+     rename succeeded and step 3 found the replaced live ADC matched no
+     snapshot, warn (stderr, before the confirmation line; the switch still
+     succeeds): `warning: the previous live ADC matched no stored snapshot and
+     was overwritten by "NAME"'s; it was not saved anywhere (run 'gcloud-ctx
+     adc save' before switching to keep it)`. Nothing is saved on the user's
+     behalf — the no-automatic-snapshotting rule below still holds. The
+     warning never fires when no snapshot is installed (unparseable or no
+     stored ADC, `NONE`), since the live file is left alone then.
    - A stored ADC that didn't parse as a known type → the switch still completes;
      print a warning instead of an error (`stored ADC for "NAME" is unparseable;
      live ADC unchanged (re-create it with gcloud-ctx adc save)`) and leave the live
@@ -189,7 +343,10 @@ installable and, if wrapped, unwrappable.
 delegate are validated against a strict service-account-email regex:
 `^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.gserviceaccount\.com$` — tight enough to reject
 `/`, `:`, `?`, `#`, spaces, and newlines from ever reaching the INI file or an
-impersonation URL):
+impersonation URL; with `GCLOUD_CTX_NO_GLOBAL_SWITCH` set, both `impersonate`
+and `--clear` are refused, after that validation and before any read of base
+credentials or any write, when NAME is the raw `active_config` value — the
+case in which they rewrite the live ADC):
 
 1. Determine **base credentials**: the context's stored ADC if present, else the
    live ADC (with a stderr notice — `using current live ADC (account ...) as base
@@ -248,6 +405,9 @@ target so failures are diagnosable.
 - `create`: validate name, refuse existing/`NONE`; write INI directly with the given
   properties; activate by default (mirrors `gcloud config configurations create`),
   `--no-activate` to skip. Does not touch ADC (hint at `impersonate`/`adc save`).
+  With `GCLOUD_CTX_NO_GLOBAL_SWITCH` set, an activating create is refused after
+  name validation and before the config file is written (so a refusal never
+  leaves a created-but-not-activated context behind); `--no-activate` is allowed.
 - `rename NEW=OLD` (`.` for OLD means the current effective context): refuse if NEW
   exists/invalid, or OLD doesn't exist/is `NONE`. Unlike gcloud's own
   `configurations rename`, renaming the *active* configuration is allowed rather
@@ -265,7 +425,8 @@ target so failures are diagnosable.
 - `show [NAME]`: account, project, region, zone, impersonation target and delegates
   (split from the INI property's comma chain), stored-ADC type + impersonation
   target parsed from the URL, whether live ADC == stored ADC (byte compare), plus
-  the env-var warnings from switch.
+  the env-var warnings from switch. `-o json` emits the same as one object (see
+  "JSON output"), plus whether the context is active.
 
 ## Code layout
 
@@ -301,6 +462,11 @@ by reading the config dir (shared code path with `list`).
   bump, `previous` bookkeeping.
 - Golden-file round trip: INI with unknown sections/comments survives a property
   write.
+- Guard refusals assert that no file under the config dir was added, removed or
+  rewritten (content + mtime); exit codes are asserted through `exitCode` on the
+  error the cobra root returns; text output of `show`/`-l` is pinned byte for
+  byte. `refresh` tests stub both `adcLoginRun` and `stdinIsTerminal` (test
+  stdin is a buffer, never a terminal).
 - CI runs `go test -race ./...` on ubuntu/macos/windows.
 
 ## Release & OSS

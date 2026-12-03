@@ -3,16 +3,28 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
+// stubTTY makes refresh's stdin-is-a-terminal check report isTTY (test
+// stdin is always a buffer), restoring the real check afterwards.
+func stubTTY(t *testing.T, isTTY bool) {
+	t.Helper()
+	orig := stdinIsTerminal
+	stdinIsTerminal = func(io.Reader) bool { return isTTY }
+	t.Cleanup(func() { stdinIsTerminal = orig })
+}
+
 // stubADCLogin replaces the interactive gcloud login with a fake that writes
 // newLive as the live ADC file, restoring the real implementation afterwards.
+// It also makes stdin look like a terminal, as it is for a real user.
 func stubADCLogin(t *testing.T, dir, newLive string) *[]string {
 	t.Helper()
+	stubTTY(t, true)
 	orig := adcLoginRun
 	var gotArgs []string
 	adcLoginRun = func(extraArgs ...string) error {
@@ -27,6 +39,7 @@ func stubADCLogin(t *testing.T, dir, newLive string) *[]string {
 // anything.
 func failADCLogin(t *testing.T) {
 	t.Helper()
+	stubTTY(t, true)
 	orig := adcLoginRun
 	adcLoginRun = func(...string) error { return fmt.Errorf("login aborted") }
 	t.Cleanup(func() { adcLoginRun = orig })

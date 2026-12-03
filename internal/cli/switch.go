@@ -30,8 +30,14 @@ import (
 //     and a warning (not an error) is printed instead: the live ADC is left
 //     untouched. If there was no stored ADC at all, print a hint instead
 //     (skipped for NONE).
+//     When the committed file replaced a live ADC that matched no stored
+//     snapshot, warn that those credentials now exist nowhere (nothing is
+//     ever saved automatically).
 //  6. print the env-var footgun warnings.
 //  7. print the "Switched to" confirmation.
+//
+// GCLOUD_CTX_NO_GLOBAL_SWITCH is checked after step 1 (read-only) and
+// before step 2's first write, so a refused switch changes no file.
 func (a *app) switchTo(name string) error {
 	if !gcloud.IsNone(name) {
 		if err := gcloud.ValidateName(name); err != nil {
@@ -42,8 +48,13 @@ func (a *app) switchTo(name string) error {
 			return err
 		}
 		if !exists {
-			return fmt.Errorf("configuration %q does not exist", name)
+			return &gcloud.NotExistError{Name: name}
 		}
+	}
+	// Everything above is read-only; the guard must refuse before the
+	// first write below (previous, staged ADC, active_config).
+	if err := guardSwitch(name); err != nil {
+		return err
 	}
 
 	old, err := a.gs.ActiveName()
@@ -64,6 +75,7 @@ func (a *app) switchTo(name string) error {
 	var (
 		stagedPath  string
 		unparseable bool
+		liveUnsaved bool
 	)
 	if hasADC {
 		data, err := a.ss.LoadADC(name)
@@ -74,6 +86,9 @@ func (a *app) switchTo(name string) error {
 		if parseErr != nil || !knownADCType(cred.Type()) {
 			unparseable = true
 		} else {
+			// Decided before anything is committed (read-only), reported
+			// only once the live ADC has actually been replaced.
+			liveUnsaved = a.liveADCUnsaved()
 			stagedPath, err = stageFile(a.liveADCPath(), data)
 			if err != nil {
 				return err
@@ -95,6 +110,9 @@ func (a *app) switchTo(name string) error {
 		if err := commitFile(a.liveADCPath(), stagedPath); err != nil {
 			return fmt.Errorf("switched to %q but live ADC still belongs to the previous context: %w", name, err)
 		}
+		if liveUnsaved {
+			fmt.Fprintf(a.errw, "warning: the previous live ADC matched no stored snapshot and was overwritten by %q's; it was not saved anywhere (run 'gcloud-ctx adc save' before switching to keep it)\n", name)
+		}
 	case !gcloud.IsNone(name):
 		fmt.Fprintf(a.errw, "ADC unchanged (no stored ADC for %q; run 'gcloud-ctx adc save')\n", name)
 	}
@@ -102,6 +120,24 @@ func (a *app) switchTo(name string) error {
 	warnEnv(a.errw)
 	fmt.Fprintf(a.errw, "Switched to context %q.\n", name)
 	return nil
+}
+
+// liveADCUnsaved reports whether the live ADC file exists and its bytes
+// match no stored snapshot at all, i.e. replacing it would destroy the only
+// copy of those credentials. It only reads; gcloud-ctx never snapshots
+// automatically ("adc save" is the only way snapshots are created). It's a
+// best-effort check for a warning: if the live file or the snapshot
+// directory can't be read, it reports false rather than failing the switch.
+func (a *app) liveADCUnsaved() bool {
+	live, err := os.ReadFile(a.liveADCPath())
+	if err != nil {
+		return false
+	}
+	matched, err := a.ss.MatchesAnyADC(live)
+	if err != nil {
+		return false
+	}
+	return !matched
 }
 
 // stageFile writes data to a temp file in the same directory as path, mode
@@ -209,19 +245,28 @@ func (a *app) rename(newName, oldName string) error {
 
 // deleteContexts implements "gcloud-ctx -d/--delete <NAME>...": it attempts
 // every name, reporting failures inline and continuing, and reports overall
-// failure (without printing again) if any name failed.
+// failure (without printing again) if any name failed. With a single name,
+// the failure keeps its class for the exit code (e.g. 3 for a missing
+// context); with several names, any failure exits 1, since the names may
+// have failed for different reasons.
 func (a *app) deleteContexts(names []string) error {
-	failed := false
+	var lastErr error
+	failures := 0
 	for _, name := range names {
 		if err := a.deleteOne(name); err != nil {
 			fmt.Fprintf(a.errw, "error: %v\n", err)
-			failed = true
+			lastErr = err
+			failures++
 		}
 	}
-	if failed {
+	switch {
+	case failures == 0:
+		return nil
+	case len(names) == 1:
+		return &reportedError{err: lastErr}
+	default:
 		return errAlreadyReported
 	}
-	return nil
 }
 
 func (a *app) deleteOne(name string) error {
@@ -247,6 +292,8 @@ func (a *app) printCurrent() error {
 	if name == "" {
 		return fmt.Errorf("no active configuration set")
 	}
-	fmt.Fprintln(a.out, name)
+	// active_config (or the env var) is free text; a valid name is
+	// unchanged by sanitize.
+	fmt.Fprintln(a.out, sanitize(name))
 	return nil
 }

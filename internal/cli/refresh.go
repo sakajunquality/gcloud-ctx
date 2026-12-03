@@ -60,6 +60,9 @@ is expired too, also run 'gcloud auth login'.
 the former prints a URL to open yourself (same machine), the latter runs
 gcloud's remote-bootstrap flow for hosts with no browser at all (SSH —
 requires gcloud on a browser-equipped machine too).
+
+The login is interactive, so refresh refuses to run (exit code 4) when
+stdin is not a terminal, before running gcloud or touching any file.
 `),
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeContextNames,
@@ -92,6 +95,12 @@ requires gcloud on a browser-equipped machine too).
 func (a *app) refresh(context string, loginArgs []string) error {
 	name, err := a.resolveImpersonateContext(context)
 	if err != nil {
+		return err
+	}
+	// Resolving the name above only reads. Refuse a non-interactive run
+	// before gcloud is started or any file is touched: the login would
+	// otherwise sit waiting for input an agent or script can't give.
+	if err := a.guardInteractiveRefresh(name, loginArgs); err != nil {
 		return err
 	}
 
@@ -152,7 +161,7 @@ func (a *app) refresh(context string, loginArgs []string) error {
 			return err
 		}
 	}
-	fmt.Fprintf(a.errw, "Refreshed ADC for context %q (account %s).\n", name, dash(newAccount))
+	fmt.Fprintf(a.errw, "Refreshed ADC for context %q (account %s).\n", name, dash(sanitize(newAccount)))
 
 	// 2. Cascade: rebuild every other context's snapshot derived from the
 	// same account. Copies of a revoked refresh token all die together, so
