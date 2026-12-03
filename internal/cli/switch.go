@@ -75,7 +75,6 @@ func (a *app) switchTo(name string) error {
 	var (
 		stagedPath  string
 		unparseable bool
-		liveUnsaved bool
 	)
 	if hasADC {
 		data, err := a.ss.LoadADC(name)
@@ -86,9 +85,6 @@ func (a *app) switchTo(name string) error {
 		if parseErr != nil || !knownADCType(cred.Type()) {
 			unparseable = true
 		} else {
-			// Decided before anything is committed (read-only), reported
-			// only once the live ADC has actually been replaced.
-			liveUnsaved = a.liveADCUnsaved()
 			stagedPath, err = stageFile(a.liveADCPath(), data)
 			if err != nil {
 				return err
@@ -107,6 +103,12 @@ func (a *app) switchTo(name string) error {
 	case unparseable:
 		fmt.Fprintf(a.errw, "warning: stored ADC for %q is unparseable; live ADC unchanged (re-create it with gcloud-ctx adc save)\n", name)
 	case stagedPath != "":
+		// Classified immediately before the rename that replaces it, so the
+		// answer describes the file actually being overwritten (a login in
+		// another shell earlier in this switch is still caught). Read-only
+		// and best effort: there is no lock, so a write landing between
+		// this read and the rename cannot be detected.
+		liveUnsaved := a.liveADCUnsaved()
 		if err := commitFile(a.liveADCPath(), stagedPath); err != nil {
 			return fmt.Errorf("switched to %q but live ADC still belongs to the previous context: %w", name, err)
 		}

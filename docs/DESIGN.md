@@ -82,7 +82,11 @@ Ordering: argument validation and the target's existence check (read-only)
 come first — so a typo still exits 3 and the suggested `env` command always
 names a real context — and the guard refuses before the first write of any
 kind (`previous`, a staged ADC, `active_config`, a config INI, a snapshot).
-A refusal prints nothing but the error and exits 4. Exact messages:
+A refusal prints nothing but the error and exits 4. `impersonate` /
+`--clear` read `active_config` exactly once, at the guard, and reuse that
+answer for every later live-ADC decision: re-reading it could observe another
+shell's switch and write the shared live ADC after the guard had already let
+the command through as "not active". Exact messages:
 
 - switch (`<NAME>`, `-`, `-u`; `-u` names `NONE`):
   `GCLOUD_CTX_NO_GLOBAL_SWITCH is set: refusing to switch the machine-global context to "NAME" (active_config and the live ADC are shared by every shell); use eval "$(gcloud-ctx env NAME)" to use it in this shell only`
@@ -294,21 +298,25 @@ inconsistent state:
    directory as the live ADC, mode 0600, without installing it yet. A staging
    failure (disk full, permissions) surfaces here, before `active_config` has been
    touched at all, so the switch itself is refused rather than half-completed.
-   Also here, before anything is committed and read-only: note whether the
-   current live ADC file exists and is byte-identical to **no** stored snapshot
-   (any `gcloud-ctx/adc/<name>.json`, the target's included) — i.e. whether its
-   contents exist nowhere else. Best effort: if the live file or the snapshot
-   directory can't be read, it's treated as "not at risk" rather than failing
-   the switch.
 4. Activate NAME: write `active_config` = NAME (exact bytes), touch
    `config_sentinel`. If this fails, remove the staged file (if any) and return the
    error — nothing was committed.
 5. Commit, based on what step 3 found:
-   - A staged file → rename it into place (resolving a live-ADC symlink target the
-     same way `adc.Install` does). If this rename fails, `active_config` has
+   - A staged file → immediately before the rename (read-only), note whether
+     the current live ADC file exists and is byte-identical to **no** stored
+     snapshot (any `gcloud-ctx/adc/<name>.json`, the target's included) — i.e.
+     whether its contents exist nowhere else. The check sits right at the
+     rename, not back in step 3, so it describes the file actually being
+     replaced (a login that finished in another shell earlier in this switch
+     is still caught). Best effort: if the live file or the snapshot directory
+     can't be read it's treated as "not at risk" rather than failing the
+     switch, and with no lock a write landing between this read and the rename
+     goes undetected. Then rename the staged file into place (resolving a
+     live-ADC symlink target the same way `adc.Install` does). If this rename
+     fails, `active_config` has
      already moved: report it explicitly as `switched to "NAME" but live ADC still
      belongs to the previous context: ...` rather than a generic error. If the
-     rename succeeded and step 3 found the replaced live ADC matched no
+     rename succeeded and the check above found the replaced live ADC matched no
      snapshot, warn (stderr, before the confirmation line; the switch still
      succeeds): `warning: the previous live ADC matched no stored snapshot and
      was overwritten by "NAME"'s; it was not saved anywhere (run 'gcloud-ctx
