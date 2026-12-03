@@ -49,7 +49,22 @@ func newCreateCmd() *cobra.Command {
 // own "no stored ADC" hint already covers it, so create doesn't repeat
 // itself with a second line; only the --no-activate path (where switchTo
 // never runs) prints create's own hint.
+//
+// With GCLOUD_CTX_NO_GLOBAL_SWITCH set, an activating create is refused
+// before the configuration file is written (a create that then failed to
+// switch would leave a half-done result behind); --no-activate is allowed.
 func (a *app) create(name string, props gcloud.Properties, activate bool) error {
+	if activate {
+		// Read-only validation first, so a bad name, a bad property value
+		// or an existing context is reported as such (exit 1), not masked
+		// by the guard's refusal (exit 4).
+		if err := a.gs.CheckCreate(name, props); err != nil {
+			return err
+		}
+		if err := guardCreateActivate(name); err != nil {
+			return err
+		}
+	}
 	if err := a.gs.Create(name, props); err != nil {
 		return err
 	}

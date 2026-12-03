@@ -832,6 +832,15 @@ func TestValidatePropertyValue(t *testing.T) {
 		{"crlf", "abc\r\ndef", true},
 		{"other control char", "abc\x00def", true},
 		{"tab is a control char too", "abc\tdef", true},
+		{"DEL", "abc\x7fdef", true},
+		{"C1 first (U+0080)", "abc\u0080def", true},
+		{"C1 CSI (U+009B)", "abc\u009b2J", true},
+		{"C1 last (U+009F)", "abc\u009fdef", true},
+		{"invalid UTF-8 (raw 0x9B byte)", "abc\x9bdef", true},
+		{"U+00A0 is not C1", "abc def", false},
+		{"Latin-1 letters", "café-prod", false},
+		{"Japanese", "本番プロジェクト", false},
+		{"emoji", "proj-\U0001F680", false},
 		{"empty", "", false},
 	}
 	for _, tt := range tests {

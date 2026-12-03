@@ -63,7 +63,7 @@ func (a *app) adcSave(name string) error {
 		return err
 	}
 	if !exists {
-		return fmt.Errorf("configuration %q does not exist", name)
+		return &gcloud.NotExistError{Name: name}
 	}
 
 	data, err := os.ReadFile(a.liveADCPath())

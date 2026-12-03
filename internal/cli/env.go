@@ -82,7 +82,7 @@ func (a *app) env(name string) error {
 		return err
 	}
 	if !exists {
-		return fmt.Errorf("configuration %q does not exist", name)
+		return &gcloud.NotExistError{Name: name}
 	}
 
 	fmt.Fprintf(a.out, "export %s=%s\n", gcloud.ActiveConfigEnvVar, shellQuote(name))

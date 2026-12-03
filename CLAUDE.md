@@ -31,13 +31,15 @@ internal/store/    # gcloud-ctx state: `previous` file, per-context ADC snapshot
 internal/ui/       # color (NO_COLOR/FORCE_COLOR/TTY), fuzzy picker (go-fuzzyfinder)
 ```
 
-Commands run through an `app` struct (`internal/cli/app.go`) bundling the gcloud store, state store, I/O streams, and color style — always write through `a.out`/`a.errw`, never `os.Stdout` directly, so tests can capture output through the cobra command. `Execute` maps errors to exit codes: 0 success, 130 picker cancelled, 1 otherwise (errors printed as `error: ...` to stderr; `errAlreadyReported` suppresses double printing).
+Commands run through an `app` struct (`internal/cli/app.go`) bundling the gcloud store, state store, I/O streams, and color style — always write through `a.out`/`a.errw`, never `os.Stdout` directly, so tests can capture output through the cobra command. `Execute` maps errors to exit codes via typed errors (`errors.Is`, never message matching): 0 success, 3 named context does not exist (`gcloud.NotExistError` / `gcloud.ErrNotExist`), 4 refused by a guard (`refusalError`: `GCLOUD_CTX_NO_GLOBAL_SWITCH`, non-interactive `refresh`), 130 picker cancelled, 1 otherwise (errors printed as `error: ...` to stderr; `errAlreadyReported` / `reportedError` suppress double printing).
 
 All state lives under the gcloud config dir (`$CLOUDSDK_CONFIG` or OS default): gcloud's own `configurations/config_<name>`, `active_config`, `config_sentinel`, live `application_default_credentials.json`, plus gcloud-ctx's `gcloud-ctx/previous` and `gcloud-ctx/adc/<name>.json`. This means `CLOUDSDK_CONFIG` sandboxing isolates everything, including gcloud-ctx's own state.
 
 ## Hard invariants (from DESIGN.md)
 
-- **stdout is machine-consumable data only** (lists, `-c`, `show` body). Status lines, hints, warnings, errors → stderr.
+- **stdout is machine-consumable data only** (lists, `-c`, `show` body, `-o json`). Status lines, hints, warnings, errors → stderr. Text output must not change when `-o` is absent.
+- Every file-derived string shown to the user goes through `sanitize` (strips C0, DEL, C1 controls).
+- Guards (`GCLOUD_CTX_NO_GLOBAL_SWITCH`, `refresh`'s TTY check) refuse before the first file write.
 - **No network calls at switch time**; never implement OAuth flows (`refresh` shells out to real `gcloud`). Never read/write `credentials.db` / `access_tokens.db`.
 - **Never shell out to `gcloud config set`** — write INI directly via `internal/gcloud`.
 - INI round trips must preserve unknown sections/keys: always load-whole-file → mutate → save, through the package's shared `ini.LoadOptions` (inline `#`/`;` in values and Python-style continuation lines must survive).

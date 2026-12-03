@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gopkg.in/ini.v1"
 )
@@ -170,7 +171,7 @@ func (s *Store) Activate(name string) error {
 			return err
 		}
 		if !exists {
-			return fmt.Errorf("configuration %q does not exist", name)
+			return &NotExistError{Name: name}
 		}
 	}
 
@@ -223,10 +224,12 @@ func touch(path string) error {
 	return f.Close()
 }
 
-// Create makes a new named configuration with the given properties set (zero
-// fields are left unset). It refuses NONE and names that already exist. It
-// does not activate the configuration or touch ADC; callers compose that.
-func (s *Store) Create(name string, props Properties) error {
+// CheckCreate runs every read-only precondition of Create without writing
+// anything: the name is valid, every property value is valid, and no
+// configuration of that name exists yet. Callers that must refuse for some
+// other reason before the first write (a guard) call it first so validation
+// errors still win.
+func (s *Store) CheckCreate(name string, props Properties) error {
 	if err := ValidateName(name); err != nil {
 		return err
 	}
@@ -242,6 +245,16 @@ func (s *Store) Create(name string, props Properties) error {
 	}
 	if exists {
 		return fmt.Errorf("configuration %q already exists", name)
+	}
+	return nil
+}
+
+// Create makes a new named configuration with the given properties set (zero
+// fields are left unset). It refuses NONE and names that already exist. It
+// does not activate the configuration or touch ADC; callers compose that.
+func (s *Store) Create(name string, props Properties) error {
+	if err := s.CheckCreate(name, props); err != nil {
+		return err
 	}
 
 	path, err := s.ConfigPath(name)
@@ -344,7 +357,7 @@ func (s *Store) Rename(oldName, newName string) (RenameResult, error) {
 	}
 	if _, err := os.Stat(oldPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return RenameResult{}, fmt.Errorf("configuration %q does not exist", oldName)
+			return RenameResult{}, &NotExistError{Name: oldName}
 		}
 		return RenameResult{}, err
 	}
@@ -401,7 +414,7 @@ func (s *Store) Delete(name string) error {
 	}
 	if err := os.Remove(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("configuration %q does not exist", name)
+			return &NotExistError{Name: name}
 		}
 		return fmt.Errorf("delete configuration %q: %w", name, err)
 	}
@@ -444,11 +457,18 @@ func (s *Store) GetProperties(name string) (Properties, error) {
 }
 
 // validatePropertyValue rejects property values that could corrupt the INI
-// file or smuggle extra keys/lines into it: CR, LF, and any other C0
-// control character (0x00-0x1F, which already includes both).
+// file, smuggle extra keys/lines into it, or later inject escape sequences
+// into a terminal that displays it: CR, LF, and every other control
+// character per IsControlRune (C0, DEL, C1). Values are checked rune by
+// rune, so legitimate non-ASCII text passes; a value that isn't valid UTF-8
+// is rejected outright, since a stray byte such as 0x9B is itself a C1
+// control (CSI) to a terminal that reads it as Latin-1.
 func validatePropertyValue(value string) error {
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("invalid property value %q: not valid UTF-8", value)
+	}
 	for _, r := range value {
-		if r < 0x20 {
+		if IsControlRune(r) {
 			return fmt.Errorf("invalid property value %q: contains control character %U", value, r)
 		}
 	}
@@ -525,7 +545,7 @@ func (s *Store) loadINI(name string) (*ini.File, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("configuration %q does not exist", name)
+			return nil, &NotExistError{Name: name}
 		}
 		return nil, fmt.Errorf("read configuration %q: %w", name, err)
 	}

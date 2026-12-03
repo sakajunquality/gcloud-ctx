@@ -143,6 +143,52 @@ func (a *app) listLong() error {
 	return nil
 }
 
+// listEntry is one element of the "-o json" list: the columns of "-l" as
+// typed fields. Unset properties are null (never "-"); for a configuration
+// whose INI file failed to parse, ParseError is true and every property is
+// null.
+type listEntry struct {
+	Name                string  `json:"name"`
+	Active              bool    `json:"active"`
+	Account             *string `json:"account"`
+	Project             *string `json:"project"`
+	ImpersonationTarget *string `json:"impersonation_target"`
+	HasStoredADC        bool    `json:"has_stored_adc"`
+	ParseError          bool    `json:"parse_error"`
+}
+
+// listJSON implements "gcloud-ctx -o json" and "gcloud-ctx -l -o json": a
+// JSON array (always an array, [] when there are no contexts) of
+// listEntry. It never launches the picker.
+func (a *app) listJSON() error {
+	configs, err := a.gs.List()
+	if err != nil {
+		return err
+	}
+	active, err := a.gs.EffectiveActiveName()
+	if err != nil {
+		return err
+	}
+	entries := make([]listEntry, 0, len(configs))
+	for _, c := range configs {
+		hasADC, err := a.ss.HasADC(c.Name)
+		if err != nil {
+			return err
+		}
+		e := listEntry{Name: c.Name, Active: c.Name == active, HasStoredADC: hasADC}
+		if c.ParseErr != nil {
+			e.ParseError = true
+		} else {
+			target, _ := splitImpersonationChain(c.ImpersonateServiceAccount)
+			e.Account = optString(sanitize(c.Account))
+			e.Project = optString(sanitize(c.Project))
+			e.ImpersonationTarget = optString(sanitize(target))
+		}
+		entries = append(entries, e)
+	}
+	return writeJSON(a.out, entries)
+}
+
 // colorizeNamePrefix wraps the leading NAME field of line — already padded
 // by tabwriter to the column's plain-text width — in style's active
 // decoration, leaving the padding and remaining columns untouched.

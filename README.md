@@ -47,12 +47,13 @@ gcloud-ctx <NAME>                   Switch to context NAME
 gcloud-ctx -                        Switch to the previous context
 gcloud-ctx -c, --current            Print current context name
 gcloud-ctx -l, --long               List as a table: NAME, ACTIVE, ACCOUNT, PROJECT, IMPERSONATION, ADC
+gcloud-ctx [-l] -o, --output json   List as a JSON array (for scripts and agents)
 gcloud-ctx <NEW>=<OLD>              Rename OLD to NEW ('.' = current)
 gcloud-ctx -d, --delete <NAME>...   Delete context(s) (refuses the active one, like gcloud)
 gcloud-ctx -u, --unset              Activate gcloud's virtual NONE configuration
 
 gcloud-ctx create <NAME> [--project P] [--account A] [--impersonate SA] [--no-activate]
-gcloud-ctx show [NAME]              Show context details incl. impersonation and ADC status
+gcloud-ctx show [NAME] [-o json]    Show context details incl. impersonation and ADC status
 gcloud-ctx impersonate <SA> [--delegates d1,d2] [--quota-project P] [--context NAME]
 gcloud-ctx impersonate --clear [--context NAME]
 gcloud-ctx adc save [NAME]          Snapshot the live ADC file into the store for NAME (default: current)
@@ -73,6 +74,51 @@ sorted list instead (useful in scripts piping through a pager).
 > literally named `show` can't be switched to via `gcloud-ctx show`. This is unlikely
 > in practice given `gcloud`'s config name charset (`^[a-z][-a-z0-9]*$`), but it's a
 > known tradeoff of reusing the kubectx grammar.
+
+### JSON output
+
+`show` and the list accept `-o json` (`--output json`) for scripts and agents;
+without the flag, output is unchanged. Unset values are `null` (never `-`),
+keys are always present, and no credential material is ever included:
+
+```console
+$ gcloud-ctx show -o json
+{
+  "name": "work",
+  "active": true,
+  "account": "you@example.com",
+  "project": "my-project",
+  "region": null,
+  "zone": null,
+  "impersonation_target": "deploy@my-project.iam.gserviceaccount.com",
+  "delegates": [],
+  "stored_adc": {
+    "state": "present",
+    "type": "impersonated_service_account",
+    "impersonation_target": "deploy@my-project.iam.gserviceaccount.com"
+  },
+  "live_adc": "matches_stored"
+}
+$ gcloud-ctx -o json | jq -r '.[] | select(.active) | .name'
+work
+```
+
+`stored_adc.state` is `none`, `unparseable` or `present`; `live_adc` is
+`not_present`, `matches_stored`, `differs_from_stored`, or `null` when there's
+no stored snapshot to compare with. The list (`gcloud-ctx -o json`, same with
+`-l`) is an array of `{name, active, account, project, impersonation_target,
+has_stored_adc, parse_error}`. The full schema is in
+[docs/DESIGN.md](docs/DESIGN.md#json-output--o-json).
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | success |
+| 1 | any other error |
+| 3 | the named context does not exist |
+| 4 | refused by a safety guard (`GCLOUD_CTX_NO_GLOBAL_SWITCH`, or `refresh` without a terminal) — nothing was changed |
+| 130 | interactive picker cancelled |
 
 ## Re-authentication
 
@@ -100,6 +146,11 @@ verbatim: `gcloud-ctx refresh --no-launch-browser` (prints the URL to open
 yourself) and `gcloud-ctx refresh --no-browser` (remote-bootstrap flow for
 SSH hosts; requires gcloud on a browser-equipped machine too).
 
+Because the login is interactive, `refresh` refuses to run (exit code 4)
+when stdin isn't a terminal — e.g. when an AI agent or a script runs it —
+instead of hanging; the error names the exact command to run yourself.
+Nothing is started or changed in that case.
+
 ## Per-shell contexts (multiple agents / terminals)
 
 `gcloud-ctx <NAME>` switches machine-global state (`active_config` and the live
@@ -121,6 +172,16 @@ line is emitted only when the context has a stored snapshot (`gcloud-ctx adc sav
 otherwise the variable is unset so it can't point at a stale snapshot. While these
 variables are set, `gcloud-ctx <NAME>` switches in that shell have no visible
 effect — the tool warns about exactly this on stderr.
+
+To make sure nothing in a shell (say, an AI agent's) switches the machine-wide
+context by accident, export `GCLOUD_CTX_NO_GLOBAL_SWITCH=1` there. gcloud-ctx then
+refuses, with exit code 4 and before writing anything, every operation that
+changes what *other* shells see: switching (`<NAME>`, `-`, `-u`), `create`
+without `--no-activate`, and `impersonate` / `impersonate --clear` on the active
+context (they rewrite the live ADC). The error points at
+`eval "$(gcloud-ctx env NAME)"` instead. Listing, `show`, `env`, `adc save`,
+renaming, deleting a non-active context, and `create --no-activate` keep
+working.
 
 ## How it works
 
@@ -156,7 +217,11 @@ across configurations — obtaining or refreshing the underlying credentials sta
 performs an OAuth/browser flow.
 
 There is no automatic ADC snapshotting: `gcloud-ctx adc save` is the explicit way to
-bind the current live ADC to a context. Predictability over magic. `adc save`
+bind the current live ADC to a context. Predictability over magic. When a switch
+is about to overwrite a live ADC file whose contents match no stored snapshot (say,
+a fresh `gcloud auth application-default login` you never saved), it still
+switches but warns on stderr that those credentials weren't saved anywhere —
+run `gcloud-ctx adc save` before switching to keep them. `adc save`
 validates the live ADC file first — it must parse as JSON and have one of the
 credential types gcloud itself writes — and refuses rather than storing something
 that can't later be installed or unwrapped.
@@ -235,6 +300,7 @@ Suppose you want context `prod` to use impersonation of a deploy service account
 | `CLOUDSDK_ACTIVE_CONFIG_NAME`   | Overrides the active configuration for the current shell; gcloud-ctx warns that a switch is shadowed while this is set. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | If set, ADC libraries read this file instead of the live ADC gcloud-ctx manages; gcloud-ctx only reads this to warn you it's set (on `show`/switch), it never reads or writes the file itself. |
 | `GCLOUD_CTX_IGNORE_FZF`         | Any non-empty value disables the interactive fuzzy picker; falls back to a plain sorted list. |
+| `GCLOUD_CTX_NO_GLOBAL_SWITCH`   | Any non-empty value refuses (exit 4) operations that change the machine-global context: switching, activating `create`, and `impersonate` on the active context. Use `gcloud-ctx env` instead. See [Per-shell contexts](#per-shell-contexts-multiple-agents--terminals). |
 | `NO_COLOR`                      | Any non-empty value disables color output (per [no-color.org](https://no-color.org/)); bold is kept. |
 | `FORCE_COLOR`                   | Re-enables color even when stdout isn't a TTY.                          |
 

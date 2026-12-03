@@ -17,6 +17,7 @@ func NewRootCmd(version string) *cobra.Command {
 		longFlag    bool
 		deleteFlag  bool
 		unsetFlag   bool
+		output      string
 	)
 
 	root := &cobra.Command{
@@ -32,8 +33,14 @@ Examples (kubectx-style grammar):
   gcloud-ctx staging          Switch to context "staging"
   gcloud-ctx -                Switch to the previous context
   gcloud-ctx -l               List contexts as a table
+  gcloud-ctx -l -o json       List contexts as a JSON array
   gcloud-ctx new=old          Rename context "old" to "new"
   gcloud-ctx -d staging       Delete context "staging"
+
+Switching is machine-global. Set GCLOUD_CTX_NO_GLOBAL_SWITCH=1 to refuse
+machine-wide switches (exit code 4) and use 'gcloud-ctx env NAME' to pin a
+context for one shell instead. Exit codes: 0 ok, 1 error, 3 no such
+context, 4 refused by a guard, 130 picker cancelled.
 `),
 		Version:           version,
 		SilenceUsage:      true,
@@ -41,9 +48,20 @@ Examples (kubectx-style grammar):
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeContextNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			format, err := parseOutputFormat(output, cmd.Flags().Changed("output"))
+			if err != nil {
+				return err
+			}
+			listing := len(args) == 0 && !currentFlag && !deleteFlag && !unsetFlag
+			if format == outputJSON && !listing {
+				return fmt.Errorf("--output json is only supported when listing ('gcloud-ctx [-l] -o json') and by 'gcloud-ctx show -o json'")
+			}
 			a, err := newApp(cmd)
 			if err != nil {
 				return err
+			}
+			if format == outputJSON {
+				return a.listJSON()
 			}
 			return runRoot(a, args, currentFlag, longFlag, deleteFlag, unsetFlag)
 		},
@@ -53,6 +71,7 @@ Examples (kubectx-style grammar):
 	root.Flags().BoolVarP(&longFlag, "long", "l", false, "list contexts as a table")
 	root.Flags().BoolVarP(&deleteFlag, "delete", "d", false, "delete the given context(s)")
 	root.Flags().BoolVarP(&unsetFlag, "unset", "u", false, "activate gcloud's virtual NONE configuration")
+	root.Flags().StringVarP(&output, "output", "o", "", "output format when listing: text (default) or json")
 	root.MarkFlagsMutuallyExclusive("current", "long", "delete", "unset")
 
 	root.AddCommand(
