@@ -284,7 +284,7 @@ Fixture INI/ADC files and golden outputs live next to the package that owns them
 (`internal/gcloud/testdata/`, `internal/adc/testdata/`), not in a shared root
 `testdata/` — there is no root `testdata/` directory.
 
-Module `github.com/sakajunquality/gcloud-ctx`, `go 1.25` (no `toolchain` directive).
+Module `github.com/sakajunquality/gcloud-ctx`, `go 1.27` (no `toolchain` directive).
 Dependencies: `spf13/cobra`, `gopkg.in/ini.v1`, `ktr0731/go-fuzzyfinder` (pinned
 tags). No Viper, no mocking frameworks, no bubbletea.
 
