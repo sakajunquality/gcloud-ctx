@@ -55,7 +55,10 @@ func newCreateCmd() *cobra.Command {
 // switch would leave a half-done result behind); --no-activate is allowed.
 func (a *app) create(name string, props gcloud.Properties, activate bool) error {
 	if activate {
-		if err := gcloud.ValidateName(name); err != nil {
+		// Read-only validation first, so a bad name, a bad property value
+		// or an existing context is reported as such (exit 1), not masked
+		// by the guard's refusal (exit 4).
+		if err := a.gs.CheckCreate(name, props); err != nil {
 			return err
 		}
 		if err := guardCreateActivate(name); err != nil {

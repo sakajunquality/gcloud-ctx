@@ -131,11 +131,18 @@ func (a *app) switchTo(name string) error {
 // best-effort check for a warning: if the live file or the snapshot
 // directory can't be read, it reports false rather than failing the switch.
 func (a *app) liveADCUnsaved() bool {
+	// Stat first: only a regular file is read (a FIFO would block), and its
+	// identity lets the scan skip a snapshot the live path links to — that
+	// file is the one about to be replaced, not a surviving copy.
+	info, err := os.Stat(a.liveADCPath())
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
 	live, err := os.ReadFile(a.liveADCPath())
 	if err != nil {
 		return false
 	}
-	matched, err := a.ss.MatchesAnyADC(live)
+	matched, err := a.ss.MatchesAnyADCExcept(live, info)
 	if err != nil {
 		return false
 	}
@@ -256,7 +263,7 @@ func (a *app) deleteContexts(names []string) error {
 	failures := 0
 	for _, name := range names {
 		if err := a.deleteOne(name); err != nil {
-			fmt.Fprintf(a.errw, "error: %v\n", err)
+			fmt.Fprintf(a.errw, "error: %s\n", sanitize(err.Error()))
 			lastErr = err
 			failures++
 		}

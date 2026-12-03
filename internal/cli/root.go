@@ -48,7 +48,7 @@ context, 4 refused by a guard, 130 picker cancelled.
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeContextNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			format, err := parseOutputFormat(output)
+			format, err := parseOutputFormat(output, cmd.Flags().Changed("output"))
 			if err != nil {
 				return err
 			}

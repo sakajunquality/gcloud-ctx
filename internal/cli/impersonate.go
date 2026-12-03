@@ -200,10 +200,54 @@ func (a *app) guardImpersonate(name string) (active bool, err error) {
 		return false, err
 	}
 	active = raw == name
-	if active && globalSwitchBlocked() {
-		return false, guardImpersonateActive(name)
+	if globalSwitchBlocked() {
+		if active {
+			return false, guardImpersonateActive(name)
+		}
+		// Not active, but if the live ADC file is a link to this context's
+		// snapshot, rewriting the snapshot changes what every shell reads
+		// just the same.
+		if a.liveADCIsSnapshotOf(name) {
+			return false, guardImpersonateLinked(name)
+		}
 	}
 	return active, nil
+}
+
+// liveADCIsSnapshotOf reports whether the live ADC path and name's stored
+// snapshot are the same file (a symlink or hard link), in which case
+// writing the snapshot is writing the live ADC.
+func (a *app) liveADCIsSnapshotOf(name string) bool {
+	path, err := a.ss.ADCPath(name)
+	if err != nil {
+		return false
+	}
+	snap, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	live, err := os.Stat(a.liveADCPath())
+	if err != nil {
+		return false
+	}
+	return os.SameFile(snap, live)
+}
+
+// writesLive reports whether an impersonate/--clear that was raw-active at
+// the guard (active) should still write the live ADC now: only if name is
+// also still the raw-active context. Both must hold. The guard-time answer
+// alone could be stale (another shell switched away meanwhile, and the live
+// ADC now belongs to a different context); a fresh read alone would let a
+// command the guard passed as "not active" write the shared live ADC.
+func (a *app) writesLive(name string, active bool) (bool, error) {
+	if !active {
+		return false, nil
+	}
+	raw, err := a.gs.ActiveName()
+	if err != nil {
+		return false, err
+	}
+	return raw == name, nil
 }
 
 func (a *app) impersonateSet(context, sa string, delegates []string, quotaProject string) error {
@@ -249,7 +293,9 @@ func (a *app) impersonateSet(context, sa string, delegates []string, quotaProjec
 	if err := a.ss.SaveADC(name, data); err != nil {
 		return err
 	}
-	if active {
+	if live, err := a.writesLive(name, active); err != nil {
+		return err
+	} else if live {
 		if err := adc.Install(a.liveADCPath(), data); err != nil {
 			return err
 		}
@@ -299,7 +345,9 @@ func (a *app) impersonateClear(context string) error {
 			if err := a.ss.SaveADC(name, out); err != nil {
 				return err
 			}
-			if active {
+			if live, err := a.writesLive(name, active); err != nil {
+				return err
+			} else if live {
 				if err := adc.Install(a.liveADCPath(), out); err != nil {
 					return err
 				}
@@ -312,7 +360,9 @@ func (a *app) impersonateClear(context string) error {
 	// read, and it may be impersonating even when there's no stored snapshot
 	// reflecting that (or gcloud-ctx's own store doesn't know about it).
 	// Unwrap it directly too.
-	if active {
+	if live, err := a.writesLive(name, active); err != nil {
+		return err
+	} else if live {
 		a.clearLiveImpersonation()
 	}
 

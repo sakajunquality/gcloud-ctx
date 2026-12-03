@@ -20,7 +20,7 @@ func newShowCmd() *cobra.Command {
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeContextNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			format, err := parseOutputFormat(output)
+			format, err := parseOutputFormat(output, cmd.Flags().Changed("output"))
 			if err != nil {
 				return err
 			}
@@ -89,8 +89,11 @@ type storedADCView struct {
 // context, and prints properties, impersonation target, and stored-vs-live
 // ADC status — as aligned text, or as one showView JSON object.
 func (a *app) show(name string, format outputFormat) error {
+	// The active lookup is needed to default NAME and for JSON's "active"
+	// field. Text output of an explicitly named context uses neither, so an
+	// unreadable active_config must not fail it.
 	effective, err := a.gs.EffectiveActiveName()
-	if err != nil {
+	if err != nil && (name == "" || format == outputJSON) {
 		return err
 	}
 	if name == "" {
@@ -107,6 +110,12 @@ func (a *app) show(name string, format outputFormat) error {
 
 	v, err := a.collectShow(name, name == effective)
 	if err != nil {
+		// A failure reading the ADC half still leaves the properties known;
+		// text mode prints them before reporting the error, as it always
+		// has. JSON prints nothing: a partial object would look complete.
+		if v != nil && format == outputText {
+			a.renderShowProps(v)
+		}
 		return err
 	}
 
@@ -156,7 +165,7 @@ func (a *app) collectShow(name string, active bool) (*showView, error) {
 	}
 
 	if err := a.collectADCStatus(name, v); err != nil {
-		return nil, err
+		return v, err // v still carries the properties; see show
 	}
 	return v, nil
 }
@@ -215,12 +224,13 @@ func (a *app) collectADCStatus(name string, v *showView) error {
 // (printed by show itself). NONE has no Delegates line and never has a
 // stored ADC.
 func (a *app) renderShowText(v *showView) {
-	str := func(p *string) string {
-		if p == nil {
-			return "-"
-		}
-		return *p
-	}
+	a.renderShowProps(v)
+	a.renderShowADC(v)
+}
+
+// renderShowProps prints the property lines of show's text layout.
+func (a *app) renderShowProps(v *showView) {
+	str := showStr
 	fmt.Fprintf(a.out, "Account:       %s\n", str(v.Account))
 	fmt.Fprintf(a.out, "Project:       %s\n", str(v.Project))
 	fmt.Fprintf(a.out, "Region:        %s\n", str(v.Region))
@@ -229,7 +239,18 @@ func (a *app) renderShowText(v *showView) {
 	if v.Name != gcloud.NoneConfig {
 		fmt.Fprintf(a.out, "Delegates:     %s\n", dash(strings.Join(v.Delegates, ", ")))
 	}
+}
 
+// showStr renders an optional field in show's text layout.
+func showStr(p *string) string {
+	if p == nil {
+		return "-"
+	}
+	return *p
+}
+
+// renderShowADC prints the stored/live ADC lines of show's text layout.
+func (a *app) renderShowADC(v *showView) {
 	switch v.StoredADC.State {
 	case storedADCNone:
 		fmt.Fprintln(a.out, "Stored ADC:    none")

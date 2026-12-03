@@ -14,11 +14,16 @@ const (
 	outputJSON outputFormat = "json"
 )
 
-// parseOutputFormat validates a -o/--output value. "" (flag absent) means
-// text, the default human-readable form.
-func parseOutputFormat(s string) (outputFormat, error) {
+// parseOutputFormat validates a -o/--output value. An absent flag (set
+// false) means text, the default human-readable form; an explicitly empty
+// value (--output= or --output "$UNSET") is rejected like any other unknown
+// format rather than silently meaning text.
+func parseOutputFormat(s string, set bool) (outputFormat, error) {
+	if !set {
+		return outputText, nil
+	}
 	switch outputFormat(s) {
-	case "", outputText:
+	case outputText:
 		return outputText, nil
 	case outputJSON:
 		return outputJSON, nil

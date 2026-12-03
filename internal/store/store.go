@@ -167,6 +167,16 @@ func (s *Store) SaveADC(name string, data []byte) error {
 // configuration still exists). An absent store directory simply matches
 // nothing.
 func (s *Store) MatchesAnyADC(data []byte) (bool, error) {
+	return s.MatchesAnyADCExcept(data, nil)
+}
+
+// MatchesAnyADCExcept is MatchesAnyADC, ignoring any snapshot that is the
+// same file as skip (nil skips nothing). A caller about to replace the live
+// ADC passes the live file's info: when the live path is a link to a
+// snapshot, that snapshot is the file being overwritten, not a surviving
+// copy. Only regular files are read, so a FIFO or other special file
+// dropped in the directory can't block the scan.
+func (s *Store) MatchesAnyADCExcept(data []byte, skip os.FileInfo) (bool, error) {
 	entries, err := os.ReadDir(s.adcDir())
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -182,7 +192,15 @@ func (s *Store) MatchesAnyADC(data []byte) (bool, error) {
 		if !ok || gcloud.ValidateName(name) != nil {
 			continue // temp files from an in-flight install, strays
 		}
-		snap, err := os.ReadFile(filepath.Join(s.adcDir(), e.Name()))
+		path := filepath.Join(s.adcDir(), e.Name())
+		info, err := os.Stat(path)
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() || (skip != nil && os.SameFile(info, skip)) {
+			continue
+		}
+		snap, err := os.ReadFile(path)
 		if err != nil {
 			return false, err
 		}

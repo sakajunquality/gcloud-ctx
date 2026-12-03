@@ -79,7 +79,9 @@ func Execute(version, commit, date string) int {
 	root := NewRootCmd(fmt.Sprintf("%s (commit: %s, built: %s)", version, commit, date))
 	err := root.Execute()
 	if err != nil && !errors.Is(err, errAlreadyReported) && !errors.Is(err, ui.ErrCancelled) {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		// Sanitized: an error can quote file content verbatim (e.g. the INI
+		// parser echoing a malformed line), control characters included.
+		fmt.Fprintf(os.Stderr, "error: %s\n", sanitize(err.Error()))
 	}
 	return exitCode(err)
 }

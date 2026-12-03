@@ -224,10 +224,12 @@ func touch(path string) error {
 	return f.Close()
 }
 
-// Create makes a new named configuration with the given properties set (zero
-// fields are left unset). It refuses NONE and names that already exist. It
-// does not activate the configuration or touch ADC; callers compose that.
-func (s *Store) Create(name string, props Properties) error {
+// CheckCreate runs every read-only precondition of Create without writing
+// anything: the name is valid, every property value is valid, and no
+// configuration of that name exists yet. Callers that must refuse for some
+// other reason before the first write (a guard) call it first so validation
+// errors still win.
+func (s *Store) CheckCreate(name string, props Properties) error {
 	if err := ValidateName(name); err != nil {
 		return err
 	}
@@ -243,6 +245,16 @@ func (s *Store) Create(name string, props Properties) error {
 	}
 	if exists {
 		return fmt.Errorf("configuration %q already exists", name)
+	}
+	return nil
+}
+
+// Create makes a new named configuration with the given properties set (zero
+// fields are left unset). It refuses NONE and names that already exist. It
+// does not activate the configuration or touch ADC; callers compose that.
+func (s *Store) Create(name string, props Properties) error {
+	if err := s.CheckCreate(name, props); err != nil {
+		return err
 	}
 
 	path, err := s.ConfigPath(name)

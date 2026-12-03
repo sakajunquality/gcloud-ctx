@@ -74,6 +74,7 @@ refuses every operation that changes that machine-global identity, and points at
 | `<NAME>`, `-`, `-u` (switch) | refused |
 | `create NAME` (activates by default) | refused — before the config file is written |
 | `impersonate SA` / `impersonate --clear` on the **raw-active** context (the only case in which they rewrite the live ADC) | refused |
+| `impersonate` / `--clear` on a non-active context whose stored snapshot is the same file as the live ADC (the live path is a symlink or hard link to it) | refused — writing that snapshot is writing the live ADC |
 | `impersonate` / `--clear` on any other context, including one that is only effectively active via `CLOUDSDK_ACTIVE_CONFIG_NAME` | allowed (touches only that context's INI and snapshot) |
 | `create --no-activate`, rename (`NEW=OLD`, even of the active context — same identity, new name), `-d` of a non-active context, `adc save`, `show`, list, `-c`, `env` | allowed |
 | `refresh` | not covered by this guard: it re-authenticates rather than switches, and already refuses to run without an interactive terminal (below) |
@@ -82,11 +83,15 @@ Ordering: argument validation and the target's existence check (read-only)
 come first — so a typo still exits 3 and the suggested `env` command always
 names a real context — and the guard refuses before the first write of any
 kind (`previous`, a staged ADC, `active_config`, a config INI, a snapshot).
-A refusal prints nothing but the error and exits 4. `impersonate` /
-`--clear` read `active_config` exactly once, at the guard, and reuse that
-answer for every later live-ADC decision: re-reading it could observe another
-shell's switch and write the shared live ADC after the guard had already let
-the command through as "not active". Exact messages:
+A refusal prints nothing but the error and exits 4.
+
+`impersonate` / `--clear` decide "is NAME raw-active?" at the guard and never
+let a later read widen that answer: a live-ADC write happens only if NAME was
+raw-active at the guard **and** still is at the moment of the write. The
+guard-time answer alone could be stale (another shell switched away, so the
+live ADC now belongs to a different context); a fresh read alone would let a
+command the guard passed as "not active" write the shared live ADC after a
+concurrent switch. Exact messages:
 
 - switch (`<NAME>`, `-`, `-u`; `-u` names `NONE`):
   `GCLOUD_CTX_NO_GLOBAL_SWITCH is set: refusing to switch the machine-global context to "NAME" (active_config and the live ADC are shared by every shell); use eval "$(gcloud-ctx env NAME)" to use it in this shell only`
@@ -94,6 +99,9 @@ the command through as "not active". Exact messages:
   `GCLOUD_CTX_NO_GLOBAL_SWITCH is set: refusing to create and activate "NAME" (active_config and the live ADC are shared by every shell); pass --no-activate, then use eval "$(gcloud-ctx env NAME)" to use it in this shell only`
 - `impersonate` / `impersonate --clear` on the raw-active context:
   `GCLOUD_CTX_NO_GLOBAL_SWITCH is set: refusing to change impersonation of the active context "NAME" (it rewrites the live ADC shared by every shell); target a non-active context with --context NAME, then use eval "$(gcloud-ctx env NAME)" to use it in this shell only`
+- `impersonate` / `impersonate --clear` on a context whose snapshot the live
+  ADC path links to:
+  `GCLOUD_CTX_NO_GLOBAL_SWITCH is set: refusing to change impersonation of "NAME" (the live ADC file is a link to its stored snapshot, so the change would reach every shell)`
 
 `refresh` exists because ADC snapshots are file copies of refresh tokens: when
 the underlying token dies (Workspace re-auth policy, revocation, password
@@ -163,7 +171,9 @@ code.
 ### JSON output (`-o json`)
 
 `-o`/`--output` takes `text` (the default; output is byte-for-byte what it
-was before the flag existed) or `json`; anything else is
+was before the flag existed) or `json`; anything else — an explicitly empty
+value included (`--output=`, or `--output "$UNSET"` in a script), which does
+not fall back to text — is
 `unsupported output format "X" (supported: text, json)` (exit 1). JSON is
 supported by `show` and by listing; on the root command any other form
 (`NAME`, `-`, `-c`, `-d`, `-u`, `NEW=OLD`) is refused with
@@ -305,7 +315,10 @@ inconsistent state:
    - A staged file → immediately before the rename (read-only), note whether
      the current live ADC file exists and is byte-identical to **no** stored
      snapshot (any `gcloud-ctx/adc/<name>.json`, the target's included) — i.e.
-     whether its contents exist nowhere else. The check sits right at the
+     whether its contents exist nowhere else. A snapshot that is the same
+     file as the live ADC (the live path links to it) doesn't count: it is the
+     file about to be replaced, not a surviving copy. Only regular files are
+     read, so a FIFO or other special file can't block the switch here. The check sits right at the
      rename, not back in step 3, so it describes the file actually being
      replaced (a login that finished in another shell earlier in this switch
      is still caught). Best effort: if the live file or the snapshot directory
@@ -414,7 +427,9 @@ target so failures are diagnosable.
   properties; activate by default (mirrors `gcloud config configurations create`),
   `--no-activate` to skip. Does not touch ADC (hint at `impersonate`/`adc save`).
   With `GCLOUD_CTX_NO_GLOBAL_SWITCH` set, an activating create is refused after
-  name validation and before the config file is written (so a refusal never
+  every read-only precondition (valid name, valid property values, no existing
+  context of that name — those errors keep exit 1 rather than being masked by
+  the refusal's exit 4) and before the config file is written (so a refusal never
   leaves a created-but-not-activated context behind); `--no-activate` is allowed.
 - `rename NEW=OLD` (`.` for OLD means the current effective context): refuse if NEW
   exists/invalid, or OLD doesn't exist/is `NONE`. Unlike gcloud's own

@@ -55,6 +55,15 @@ func guardImpersonateActive(name string) error {
 		NoGlobalSwitchEnvVar, name)}
 }
 
+// guardImpersonateLinked refuses "impersonate" / "impersonate --clear" on a
+// non-active context whose stored snapshot is the very file the live ADC
+// path points at: rewriting that snapshot rewrites the live ADC.
+func guardImpersonateLinked(name string) error {
+	return &refusalError{msg: fmt.Sprintf(
+		"%s is set: refusing to change impersonation of %q (the live ADC file is a link to its stored snapshot, so the change would reach every shell)",
+		NoGlobalSwitchEnvVar, name)}
+}
+
 // stdinIsTerminal reports whether r (the command's stdin) is a terminal. It
 // is a package variable so tests, whose stdin is always a buffer, can stub
 // it alongside adcLoginRun.
