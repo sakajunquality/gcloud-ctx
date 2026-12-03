@@ -311,10 +311,28 @@ by reading the config dir (shared code path with `list`).
   Homebrew distribution is deliberately deferred: when it lands, use a
   `homebrew_casks` entry (not the deprecated `brews`) pushed to a
   `sakajunquality/homebrew-tap` repo with a PAT secret.
-- GitHub Actions: `ci.yml` (test matrix, golangci-lint with a version pinned to
-  match `golangci-lint-action`'s major, and a `goreleaser check` job),
-  `release.yml` (goreleaser on `v*` tags, `contents: write`, goreleaser version
-  pinned to a `~> vX.Y` constraint rather than `latest`).
+- SBOMs: GoReleaser's `sboms` step runs syft over each archive and attaches an
+  SPDX JSON SBOM (`<archive>.sbom.json`, also listed in `checksums.txt`) to the
+  release. syft is installed in `release.yml` at a pinned version.
+- GitHub Actions: every action is pinned to a full commit SHA with a trailing
+  `# vX.Y.Z` comment. `ci.yml` (test matrix, golangci-lint with a version
+  pinned to match `golangci-lint-action`'s major, `govulncheck ./...` via
+  `go run golang.org/x/vuln/cmd/govulncheck@<pinned>` on the `go.mod` Go
+  version, and a `goreleaser check` job), `release.yml` (goreleaser on `v*`
+  tags, goreleaser version pinned to a `~> vX.Y` constraint rather than
+  `latest`; job permissions `contents: write`, `id-token: write`,
+  `attestations: write`, workflow default `contents: read`).
+- Provenance: after GoReleaser publishes, `actions/attest-build-provenance`
+  creates a Sigstore-signed SLSA build provenance attestation covering every
+  release archive and `checksums.txt`. Users verify with
+  `gh attestation verify <file> --repo sakajunquality/gcloud-ctx` (documented
+  in README's Install section).
+- `SECURITY.md`: supported versions (latest release only), private reporting via
+  GitHub private vulnerability reporting, scope (ADC credential files, gcloud
+  config writes), and how to verify release artifacts.
+- The README's Agent Skill install snippet fetches `SKILL.md` from a pinned
+  release tag (`VERSION=vX.Y.Z`), not `main`: the skill instructs an agent that
+  handles credentials, so it must match the installed binary.
 - README: pitch → install (`go install`, GitHub Releases binaries) → usage
   block → "how it works"
   (local file ops only; what gets touched and what never does) → impersonation

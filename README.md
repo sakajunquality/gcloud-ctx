@@ -23,6 +23,16 @@ go install github.com/sakajunquality/gcloud-ctx@latest
 Or download a prebuilt binary for your OS/arch from [GitHub
 Releases](https://github.com/sakajunquality/gcloud-ctx/releases).
 
+Release archives and `checksums.txt` carry GitHub build provenance
+attestations; verify a download before installing it:
+
+```
+gh attestation verify gcloud-ctx_darwin_arm64.tar.gz --repo sakajunquality/gcloud-ctx
+```
+
+Each archive also has an SPDX SBOM (`<archive>.sbom.json`) attached to the
+release.
+
 Consider aliasing it, kubectx-style:
 
 ```
@@ -258,11 +268,15 @@ coding agents (Claude Code and other SKILL.md-compatible tools) how to operate
 gcloud-ctx safely: non-interactive usage, credentials hygiene, impersonation
 recipes, and how to sandbox experiments with `CLOUDSDK_CONFIG`.
 
-Install for Claude Code (per project or globally):
+Install for Claude Code (per project or globally), pinned to the release tag
+of the binary you installed (`gcloud-ctx --version`). The skill is instructions
+for an agent that handles your credentials, so it should come from the same
+reviewed release as the binary, not from whatever is on `main` right now:
 
 ```sh
+VERSION=v0.3.0                          # match your installed gcloud-ctx
 mkdir -p .claude/skills/gcloud-ctx      # or ~/.claude/skills/gcloud-ctx
-curl -fsSL https://raw.githubusercontent.com/sakajunquality/gcloud-ctx/main/skills/gcloud-ctx/SKILL.md \
+curl -fsSL "https://raw.githubusercontent.com/sakajunquality/gcloud-ctx/${VERSION}/skills/gcloud-ctx/SKILL.md" \
   -o .claude/skills/gcloud-ctx/SKILL.md
 ```
 
