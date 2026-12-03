@@ -85,13 +85,22 @@ names a real context — and the guard refuses before the first write of any
 kind (`previous`, a staged ADC, `active_config`, a config INI, a snapshot).
 A refusal prints nothing but the error and exits 4.
 
-`impersonate` / `--clear` decide "is NAME raw-active?" at the guard and never
-let a later read widen that answer: a live-ADC write happens only if NAME was
-raw-active at the guard **and** still is at the moment of the write. The
-guard-time answer alone could be stale (another shell switched away, so the
-live ADC now belongs to a different context); a fresh read alone would let a
-command the guard passed as "not active" write the shared live ADC after a
-concurrent switch. Exact messages:
+Without the guard, `impersonate` / `--clear` decide whether to write the live
+ADC from a fresh read of `active_config` at the moment of the write, so a
+switch another shell completed since the command started is honored in either
+direction. With the guard set they never write the live ADC: a raw-active
+NAME was refused up front, and a later read must not widen "not active" into
+a write of the shared file. If NAME became raw-active meanwhile, the live ADC
+stays as the other shell installed it and stderr says
+`warning: "NAME" became the active context during this command; GCLOUD_CTX_NO_GLOBAL_SWITCH is set, so the live ADC was left untouched (run 'gcloud-ctx NAME' without it to install the updated ADC)`.
+
+Concurrency limits (no cross-process lock, by design — gcloud itself takes
+none on these files): every check-then-write here is best effort against
+another process acting in between, exactly as with two concurrent `gcloud`
+commands. The guard covers what this process decides to write; it does not
+make a live ADC that the user has symlinked to a snapshot safe against
+`-d`/rename of that context, which act on the snapshot file as usual.
+Exact messages:
 
 - switch (`<NAME>`, `-`, `-u`; `-u` names `NONE`):
   `GCLOUD_CTX_NO_GLOBAL_SWITCH is set: refusing to switch the machine-global context to "NAME" (active_config and the live ADC are shared by every shell); use eval "$(gcloud-ctx env NAME)" to use it in this shell only`

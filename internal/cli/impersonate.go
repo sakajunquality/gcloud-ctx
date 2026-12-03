@@ -182,36 +182,32 @@ func (a *app) installIfActive(name string, data []byte) error {
 	return adc.Install(a.liveADCPath(), data)
 }
 
-// guardImpersonate reads active_config exactly once and reports whether
-// name is the raw-active context — the only case in which impersonate and
-// impersonate --clear rewrite the live ADC. Callers must use the returned
-// value for every later live-ADC decision rather than re-reading
-// active_config: a second read could observe another shell's switch and
-// write the shared live ADC after GCLOUD_CTX_NO_GLOBAL_SWITCH already let
-// the command through as "not active".
-//
-// With the guard set, a raw-active name is refused. A context that is
-// merely effectively active via CLOUDSDK_ACTIVE_CONFIG_NAME (e.g. after
-// "gcloud-ctx env") is still allowed: only its own INI file and snapshot
-// change.
-func (a *app) guardImpersonate(name string) (active bool, err error) {
+// guardImpersonate applies GCLOUD_CTX_NO_GLOBAL_SWITCH to impersonate and
+// impersonate --clear, which rewrite the live ADC when name is the
+// raw-active context. With the guard set that case is refused, as is a
+// non-active name whose snapshot is the very file the live ADC path links
+// to. A context that is merely effectively active via
+// CLOUDSDK_ACTIVE_CONFIG_NAME (e.g. after "gcloud-ctx env") is still
+// allowed: only its own INI file and snapshot change. Later live-ADC
+// decisions go through writesLive, which never writes under the guard.
+func (a *app) guardImpersonate(name string) error {
+	if !globalSwitchBlocked() {
+		return nil
+	}
 	raw, err := a.gs.ActiveName()
 	if err != nil {
-		return false, err
+		return err
 	}
-	active = raw == name
-	if globalSwitchBlocked() {
-		if active {
-			return false, guardImpersonateActive(name)
-		}
-		// Not active, but if the live ADC file is a link to this context's
-		// snapshot, rewriting the snapshot changes what every shell reads
-		// just the same.
-		if a.liveADCIsSnapshotOf(name) {
-			return false, guardImpersonateLinked(name)
-		}
+	if raw == name {
+		return guardImpersonateActive(name)
 	}
-	return active, nil
+	// Not active, but if the live ADC file is a link to this context's
+	// snapshot, rewriting the snapshot changes what every shell reads just
+	// the same.
+	if a.liveADCIsSnapshotOf(name) {
+		return guardImpersonateLinked(name)
+	}
+	return nil
 }
 
 // liveADCIsSnapshotOf reports whether the live ADC path and name's stored
@@ -233,21 +229,41 @@ func (a *app) liveADCIsSnapshotOf(name string) bool {
 	return os.SameFile(snap, live)
 }
 
-// writesLive reports whether an impersonate/--clear that was raw-active at
-// the guard (active) should still write the live ADC now: only if name is
-// also still the raw-active context. Both must hold. The guard-time answer
-// alone could be stale (another shell switched away meanwhile, and the live
-// ADC now belongs to a different context); a fresh read alone would let a
-// command the guard passed as "not active" write the shared live ADC.
-func (a *app) writesLive(name string, active bool) (bool, error) {
-	if !active {
-		return false, nil
-	}
+// writesLive reports whether impersonate/--clear should write the live ADC
+// for name right now.
+//
+// Without GCLOUD_CTX_NO_GLOBAL_SWITCH it is simply "is name the raw-active
+// context at this moment" — a fresh read, so a switch that another shell
+// completed since the command started is honored in either direction.
+//
+// With the guard set the answer is always no: a raw-active name was already
+// refused at guardImpersonate, so getting here means it was not active then,
+// and a fresh read must not widen that into a write of the shared live ADC.
+// If name has become active in the meantime, the live ADC is left as the
+// other shell installed it and a warning says so.
+func (a *app) writesLive(name string) (bool, error) {
 	raw, err := a.gs.ActiveName()
 	if err != nil {
 		return false, err
 	}
-	return raw == name, nil
+	if raw != name {
+		return false, nil
+	}
+	if globalSwitchBlocked() {
+		a.warnBecameActive(name)
+		return false, nil
+	}
+	return true, nil
+}
+
+// warnBecameActive reports, once per command, that name turned raw-active
+// while a guarded impersonate was running and the live ADC was not updated.
+func (a *app) warnBecameActive(name string) {
+	if a.warnedBecameActive {
+		return
+	}
+	a.warnedBecameActive = true
+	fmt.Fprintf(a.errw, "warning: %q became the active context during this command; %s is set, so the live ADC was left untouched (run 'gcloud-ctx %s' without it to install the updated ADC)\n", name, NoGlobalSwitchEnvVar, name)
 }
 
 func (a *app) impersonateSet(context, sa string, delegates []string, quotaProject string) error {
@@ -263,8 +279,7 @@ func (a *app) impersonateSet(context, sa string, delegates []string, quotaProjec
 			return fmt.Errorf("invalid delegate: %w", err)
 		}
 	}
-	active, err := a.guardImpersonate(name)
-	if err != nil {
+	if err := a.guardImpersonate(name); err != nil {
 		return err
 	}
 
@@ -293,7 +308,7 @@ func (a *app) impersonateSet(context, sa string, delegates []string, quotaProjec
 	if err := a.ss.SaveADC(name, data); err != nil {
 		return err
 	}
-	if live, err := a.writesLive(name, active); err != nil {
+	if live, err := a.writesLive(name); err != nil {
 		return err
 	} else if live {
 		if err := adc.Install(a.liveADCPath(), data); err != nil {
@@ -315,8 +330,7 @@ func (a *app) impersonateClear(context string) error {
 	if err != nil {
 		return err
 	}
-	active, err := a.guardImpersonate(name)
-	if err != nil {
+	if err := a.guardImpersonate(name); err != nil {
 		return err
 	}
 
@@ -345,7 +359,7 @@ func (a *app) impersonateClear(context string) error {
 			if err := a.ss.SaveADC(name, out); err != nil {
 				return err
 			}
-			if live, err := a.writesLive(name, active); err != nil {
+			if live, err := a.writesLive(name); err != nil {
 				return err
 			} else if live {
 				if err := adc.Install(a.liveADCPath(), out); err != nil {
@@ -360,7 +374,7 @@ func (a *app) impersonateClear(context string) error {
 	// read, and it may be impersonating even when there's no stored snapshot
 	// reflecting that (or gcloud-ctx's own store doesn't know about it).
 	// Unwrap it directly too.
-	if live, err := a.writesLive(name, active); err != nil {
+	if live, err := a.writesLive(name); err != nil {
 		return err
 	} else if live {
 		a.clearLiveImpersonation()

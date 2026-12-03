@@ -29,6 +29,9 @@ type app struct {
 	out   io.Writer
 	errw  io.Writer
 	style ui.Style
+
+	// warnedBecameActive makes warnBecameActive print at most once.
+	warnedBecameActive bool
 }
 
 // newApp resolves the gcloud config directory (honoring CLOUDSDK_CONFIG) and
