@@ -39,6 +39,11 @@ archives:
 checksum:
   name_template: checksums.txt
 
+# One SPDX JSON SBOM per release archive, generated with syft (must be on
+# PATH; the release workflow installs a pinned version).
+sboms:
+  - artifacts: archive
+
 snapshot:
   version_template: "{{ incpatch .Version }}-next"
 
